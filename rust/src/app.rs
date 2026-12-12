@@ -486,6 +486,9 @@ impl App {
             - self.sb_page_h() - 6 + self.sidebar_page_space();
         if self.whiteboard { base - (self.sb_btn() + 6) } else { base }
     }
+    pub fn sb_height_for(&self, right: bool) -> i32 {
+        self.sb_height() + if right { self.sb_btn() + 6 } else { 0 }
+    }
     /// Keep the visible toolbar on screen without losing its preferred anchor.
     /// Height changes (tools, page count, scale) share these bounds with dragging.
     pub fn sidebar_y(&self, height: i32) -> i32 {
@@ -556,9 +559,9 @@ impl App {
         3 * (self.sb_btn() + 6)
     }
     /// How far the rail still has to rise to fit its open drawer on screen.
-    pub(crate) fn opening_sidebar_shift(&self) -> i32 {
+    pub(crate) fn opening_sidebar_shift(&self, right: bool) -> i32 {
         if !self.drawing_tools.expanded() { return 0; }
-        let height = self.sb_height();
+        let height = self.sb_height_for(right);
         self.sidebar_y(height + self.drawing_tools_full_height() - self.drawing_tools_height())
             - self.sidebar_y(height)
     }
@@ -598,6 +601,7 @@ impl App {
             self.sidebar_anim_from = self.sidebar_retract();
             self.sidebar_anim_start = Some(now);
             self.collapsed = collapsed;
+            if collapsed { self.classroom_timer.open = false; }
         }
         self.sidebar_collapsed_since = start;
         if let Some(remaining) = self.sidebar_countdown_at(now) { self.sidebar_countdown = remaining; }

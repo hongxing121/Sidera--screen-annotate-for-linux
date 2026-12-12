@@ -382,19 +382,23 @@ fn main() {
         pm.save_png(out.join(if dark { "classroom-dark-background.png" } else { "classroom-light-background.png" })).unwrap();
     }
     let mut a = fresh(); a.show_diag = true;
-    for (name, running, finished) in [
-        ("setup", false, false), ("running", true, false), ("finished", true, true),
-    ] {
+    for name in ["setup", "running", "paused", "finished", "collapsed"] {
         use classroom_timer::Action;
         let now = std::time::Instant::now();
         let mut timer_scene = fresh();
         timer_scene.classroom_timer.apply(Action::TogglePanel, now);
-        if running {
+        if name != "setup" {
             timer_scene.classroom_timer.apply(Action::ToggleRun, now);
-            let elapsed = if finished { 180 } else { 18 };
-            timer_scene.classroom_timer.advance(now + std::time::Duration::from_secs(elapsed));
+            let elapsed = if name == "finished" { 180 } else { 18 };
+            let sample = now + std::time::Duration::from_secs(elapsed);
+            timer_scene.classroom_timer.advance(sample);
+            if name == "paused" { timer_scene.classroom_timer.apply(Action::ToggleRun, sample); }
         } else {
             timer_scene.classroom_timer.apply(Action::AdjustMinutes(5), now);
+        }
+        if name == "collapsed" {
+            timer_scene.set_sidebar_collapsed(true);
+            timer_scene.sidebar_anim_start = None;
         }
         let mut pm = scene(&fonts, false);
         let overlay = crop(&timer_scene, &fonts, None, R { x: 0, y: 0, w: 1280, h: 900 });

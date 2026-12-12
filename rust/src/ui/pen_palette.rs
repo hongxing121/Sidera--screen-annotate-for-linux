@@ -19,7 +19,7 @@ pub fn pen_popup_rect(app: &App) -> R {
     };
     // Open the first row of ink beside the pen, even when the drawer grows.
     let pen = sidebar_pen_rect(app, app.popup_on_right);
-    let y = pen.y + app.opening_sidebar_shift() + pen.h / 2 - (COLOR_TOP + COLOR_ROW / 2) * h / HEIGHT;
+    let y = pen.y + app.opening_sidebar_shift(app.popup_on_right) + pen.h / 2 - (COLOR_TOP + COLOR_ROW / 2) * h / HEIGHT;
     R {
         x: x.clamp(0, (app.screen_w - w).max(0)),
         y: y.clamp(0, (app.screen_h - h).max(0)),

@@ -21,7 +21,7 @@ pub fn eraser_popup_rect(app: &App) -> R {
     let rail = sidebar_rect(app, side);
     let eraser = tool_segments(app, side)[2].1;
     let x = if side { rail.x - w - 8 } else { rail.x + rail.w + 8 };
-    let y = eraser.y + app.opening_sidebar_shift() + eraser.h / 2 - (HEADER + SIZE_ROW / 2) * h / height;
+    let y = eraser.y + app.opening_sidebar_shift(app.popup_on_right) + eraser.h / 2 - (HEADER + SIZE_ROW / 2) * h / height;
     R { x: x.clamp(0, app.screen_w - w), y: y.clamp(0, app.screen_h - h), w, h }
 }
 

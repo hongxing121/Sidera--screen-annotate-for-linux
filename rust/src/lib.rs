@@ -540,7 +540,7 @@ pub fn apply_input_shape(rt: &Rt, app: &App) {
         for right in [false, true] {
             rects.extend(rect_of(app, ui::sidebar_input_rect(app, right), 4));
         }
-        rects.extend(ui::timer_regions(app).into_iter().flatten().filter_map(|r| rect_of(app, r, 0)));
+        rects.extend(ui::timer_panel_region(app).into_iter().filter_map(|r| rect_of(app, r, 0)));
         if app.pen_popup_visible {
             rects.extend(rect_of(app, ui::pen_popup_rect(app), 4));
         }
@@ -578,8 +578,32 @@ pub fn close_all_popups(rt: &Rt, app: &mut App) {
     }
 }
 
+fn redraw_moved_timer_panel(rt: &Rt, app: &App, old_panel: Option<R>) {
+    let panel = ui::timer_panel_region(app);
+    if old_panel != panel {
+        apply_input_shape(rt, app);
+        if let Some(r) = union_rect(old_panel, panel) { rt.redraw(app, r.with_paint_margin()); }
+    }
+}
+
+fn apply_timer_action(rt: &Rt, app: &mut App, action: classroom_timer::Action) {
+    let old_panel = ui::timer_panel_region(app);
+    let old_display = ui::timer_display_region(app);
+    let was_open = app.classroom_timer.open;
+    classroom_timer::play_sound(app.classroom_timer.apply(action, Instant::now()));
+    let panel = ui::timer_panel_region(app);
+    if old_panel != panel { apply_input_shape(rt, app); }
+    if was_open != app.classroom_timer.open {
+        rt.redraw_control(app, ui::Control::Sidebar(Btn::ClassroomTimer, true));
+    }
+    for r in [union_rect(old_panel, panel), union_rect(old_display, ui::timer_display_region(app))]
+        .into_iter().flatten() {
+        rt.redraw(app, r.with_paint_margin());
+    }
+}
+
 fn over_timer(app: &App, x: i32, y: i32) -> bool {
-    ui::timer_regions(app).into_iter().flatten().any(|r| r.contains(x, y))
+    ui::timer_panel_region(app).is_some_and(|r| r.contains(x, y))
 }
 
 /// 当前点是否落在任何 UI 元素上（侧栏/弹窗/更多菜单/设置面板）。
@@ -881,16 +905,23 @@ pub fn on_scroll(rt: &Rt, app: &mut App, ip: &Ip, x: i32, y: i32, pages: f64) {
         }
         return;
     }
-    let height = app.sb_height();
-    if !app.collapsed && height > app.screen_h && pages.is_finite() && pages != 0.0 &&
-        [false, true].into_iter().any(|right| ui::sidebar_rect(app, right).contains(x, y)) {
-        let old_y = app.sidebar_y(height);
-        close_all_popups(rt, app);
-        let delta = (pages.clamp(-10.0, 10.0) * f64::from(app.sb_btn() + 6)).round() as i32;
-        if app.move_sidebar_to(old_y - delta, height) != old_y {
-            for right in [false, true] { rt.redraw(app, ui::sidebar_transition_rect(app, right)); }
+    if !app.collapsed && pages.is_finite() && pages != 0.0 {
+        let oversized = [false, true].into_iter().find(|&right| {
+            let rail = ui::sidebar_rect(app, right);
+            rail.h > app.screen_h && rail.contains(x, y)
+        });
+        if let Some(right) = oversized {
+            let height = app.sb_height_for(right);
+            let old_y = app.sidebar_y(height);
+            let old_panel = ui::timer_panel_region(app);
+            close_all_popups(rt, app);
+            let delta = (pages.clamp(-10.0, 10.0) * f64::from(app.sb_btn() + 6)).round() as i32;
+            if app.move_sidebar_to(old_y - delta, height) != old_y {
+                for side in [false, true] { rt.redraw(app, ui::sidebar_transition_rect(app, side)); }
+                redraw_moved_timer_panel(rt, app, old_panel);
+            }
+            return;
         }
-        return;
     }
     if app.page_picker.is_none() || !ui::page_picker_control_rect(app, ui::PagePickerHit::Wheel).contains(x, y) { return; }
     if let Some(picker) = app.page_picker.as_mut() { picker.scroll(pages, Instant::now()); }
@@ -1875,8 +1906,8 @@ pub fn on_press(
             rt.redraw_press(app, old.control);
         }
         if let Some((button, right)) = control.tool_segment() { app.tool_selector.begin(button, right, x, y); }
-        else if !app.collapsed && app.sb_height() > app.screen_h
-            && matches!(control, ui::Control::Sidebar(_, _) | ui::Control::PageCount(_)) {
+        else if matches!(control, ui::Control::Sidebar(_, right) | ui::Control::PageCount(right)
+            if !app.collapsed && app.sb_height_for(right) > app.screen_h) {
             ip.sidebar_swipe_start = Some((x, y));
         }
         app.press = Some(ui::PressFeedback::new(control));
@@ -1972,15 +2003,7 @@ fn activate_press(
     }
     if let Some(ui::Control::Timer(action)) = ui::control_at(app, x, y) {
         if button == 1 && ui::control_enabled(app, ui::Control::Timer(action)) {
-            let [entry, old_panel] = ui::timer_regions(app);
-            let old_display = ui::timer_display_region(app);
-            classroom_timer::play_sound(app.classroom_timer.apply(action, Instant::now()));
-            let new_panel = ui::timer_regions(app)[1];
-            if old_panel != new_panel { apply_input_shape(rt, app); }
-            let display = old_display.or_else(|| ui::timer_display_region(app));
-            for r in [entry, old_panel.or(new_panel), display].into_iter().flatten() {
-                rt.redraw(app, r.with_paint_margin());
-            }
+            apply_timer_action(rt, app, action);
         }
         return;
     }
@@ -2072,8 +2095,7 @@ fn activate_press(
             app.press = None;
             ip.dragging = true;
             ip.moved = false;
-            if sb.h <= app.screen_h { app.sb_y = sb.y; }
-            ip.drag_start_y = app.sb_y;
+            ip.drag_start_y = sb.y;
             ip.drag_mouse_y0 = y;
             ip.collapse_press = app.collapsed;
             set_sidebar_drag_feedback(rt, app, Some(ui::SidebarDragFeedback {
@@ -2211,6 +2233,7 @@ pub fn handle_btn(rt: &Rt, app: &mut App, wps: Option<&WpsBridge>, k: Btn, right
             rt.redraw_full(app);
         }
         Btn::Screenshot => do_screenshot(rt, app),
+        Btn::ClassroomTimer => apply_timer_action(rt, app, classroom_timer::Action::TogglePanel),
     }
     let _ = right;
 }
@@ -2420,10 +2443,10 @@ pub fn on_motion(rt: &Rt, app: &mut App, ip: &mut Ip, x: i32, y: i32) {
                 Some(ui::Control::Sidebar(_, side) | ui::Control::PageCount(side)) => Some(side),
                 _ => None,
             };
-            let still_visible = !app.collapsed && app.sb_height() > app.screen_h
+            let still_visible = !app.collapsed
                 && !app.avoid_active && !app.settings_open && !app.settings_ui.modal()
                 && !app.process_block_open && !app.show_diag && !app.confirm_quit && !app.show_input_group_prompt;
-            if let Some(right) = side.filter(|_| still_visible) {
+            if let Some(right) = side.filter(|&right| still_visible && app.sb_height_for(right) > app.screen_h) {
                 ip.pending_ui = None;
                 app.press = None;
                 close_all_popups(rt, app);
@@ -2431,7 +2454,7 @@ pub fn on_motion(rt: &Rt, app: &mut App, ip: &mut Ip, x: i32, y: i32) {
                 ip.moved = true;
                 ip.collapse_press = false;
                 ip.drag_mouse_y0 = start_y;
-                ip.drag_start_y = app.sidebar_y(app.sb_height());
+                ip.drag_start_y = app.sidebar_y(app.sb_height_for(right));
                 set_sidebar_drag_feedback(rt, app, Some(ui::SidebarDragFeedback { right }));
             }
             ip.sidebar_swipe_start = None;
@@ -2478,42 +2501,21 @@ pub fn on_motion(rt: &Rt, app: &mut App, ip: &mut Ip, x: i32, y: i32) {
             return;
         }
         ip.moved = true;
-        let h = if app.collapsed {
-            app.collapsed_h()
-        } else {
-            app.sb_height()
-        };
-        let old_y = app.sidebar_y(h);
-        let new_y = app.move_sidebar_to(ip.drag_start_y + dy, h);
-        // Rebase at each sample, including a clamped edge. Reversing direction
-        // must move immediately rather than requiring the pointer to retrace
-        // the distance it travelled past the screen boundary.
+        let right = app.sidebar_drag.is_some_and(|drag| drag.right);
+        let old_sidebars = [ui::sidebar_rect(app, false), ui::sidebar_rect(app, true)];
+        let old_panel = ui::timer_panel_region(app);
+        let old = old_sidebars[usize::from(right)];
+        let new_y = app.move_sidebar_to(ip.drag_start_y + dy, old.h);
+        // Rebase even at a clamped edge so reversing direction responds immediately.
         ip.drag_start_y = new_y;
         ip.drag_mouse_y0 = y;
-        if new_y == old_y {
-            return;
+        for (side, old) in [false, true].into_iter().zip(old_sidebars) {
+            let new = ui::sidebar_rect(app, side);
+            if new != old {
+                if let Some(r) = union_rect(Some(old), Some(new)) { rt.redraw(app, expand_rect(r, 8)); }
+            }
         }
-        // 只重绘左右两条侧栏窄条（新旧位置并集），不整屏也不整宽
-        let sbw = app.sb_width();
-        let y0 = (old_y.min(new_y) - 8).max(0);
-        let y1 = ((old_y.max(new_y) + h) + 8).min(app.screen_h);
-        let hh = (y1 - y0).max(1);
-        for right in [false, true] {
-            let sbx = if right {
-                app.sb_x_right()
-            } else {
-                app.sb_x_left()
-            };
-            rt.redraw(
-                app,
-                R {
-                    x: sbx - 8,
-                    y: y0,
-                    w: sbw + 16,
-                    h: hh,
-                },
-            );
-        }
+        redraw_moved_timer_panel(rt, app, old_panel);
         // Keep the original input target alive until release. X11/layer-shell
         // retain their implicit grab; GNOME holds an explicit Clutter grab.
         return;
@@ -2694,7 +2696,7 @@ pub fn on_release(rt: &Rt, app: &mut App, ip: &mut Ip, wps: Option<&WpsBridge>, 
                 app.popup_on_right = right;
                 handle_btn(rt, app, wps, button, right);
                 // At the bottom edge the drawer grows upwards past the first tap.
-                if was_folded && app.opening_sidebar_shift() != 0 {
+                if was_folded && app.opening_sidebar_shift(right) != 0 {
                     app.tool_selector.remember_opening_tap(button, right, x, y);
                 }
             } else {
@@ -2973,9 +2975,9 @@ fn tick_launch(rt: &Rt, app: &mut App, bridge: Option<&WpsBridge>, connected: bo
     if old_reveal != app.launch.reveal() {
         for right in [false, true] { rt.redraw(app, ui::sidebar_transition_rect(app, right)); }
     }
-    // The timer entry is hidden during the launch card; paint it once the launch ends.
+    // Restore the timer overlays when the launch card is gone.
     if old_launch_active && !app.launch.active() {
-        for r in ui::timer_regions(app).into_iter().flatten().chain(ui::timer_display_region(app)) {
+        for r in ui::timer_panel_region(app).into_iter().chain(ui::timer_display_region(app)) {
             rt.redraw(app, r.with_paint_margin());
         }
     }
@@ -3247,6 +3249,7 @@ pub fn tick_shared(rt: &Rt, app: &mut App, ip: &mut Ip,
     } else { (-1, -1) };
     let show_pages = app.whiteboard || (app.wps_debug && update.connected && (pages.0 > 0 || pages.1 > 0));
     let layout_changed = app.sidebar_page_visible() != show_pages;
+    let old_timer_panel = ui::timer_panel_region(app);
     let old_sidebars = [ui::sidebar_input_rect(app, false), ui::sidebar_input_rect(app, true)];
     // Popups follow toolbar geometry. Close them using their old bounds before
     // changing the layout so no stale panel pixels or hit regions remain.
@@ -3275,6 +3278,9 @@ pub fn tick_shared(rt: &Rt, app: &mut App, ip: &mut Ip,
         for (i, right) in [false, true].into_iter().enumerate() {
             rt.redraw(app, old_sidebars[i]);
             rt.redraw(app, ui::sidebar_input_rect(app, right));
+        }
+        if let Some(r) = union_rect(old_timer_panel, ui::timer_panel_region(app)) {
+            rt.redraw(app, r.with_paint_margin());
         }
         apply_input_shape(rt, app);
     }
@@ -3428,7 +3434,7 @@ pub fn tick_shared(rt: &Rt, app: &mut App, ip: &mut Ip,
     if timer_changed {
         if let Some(r) = ui::timer_display_region(app) { rt.redraw(app, r.with_paint_margin()); }
         if app.classroom_timer.status == classroom_timer::Status::Finished {
-            if let Some(r) = ui::timer_regions(app)[1] { rt.redraw(app, r.with_paint_margin()); }
+            if let Some(r) = ui::timer_panel_region(app) { rt.redraw(app, r.with_paint_margin()); }
         }
     }
     if app.screenshot_feedback.advance_at(presentation_frame) && !app.collapsed {
@@ -3466,9 +3472,11 @@ pub fn tick_shared(rt: &Rt, app: &mut App, ip: &mut Ip,
     }
 
     if ui::sidebar_animating(app) {
+        let old_panel = ui::timer_panel_region(app);
         app.drawing_tools.advance_at(Instant::now());
         app.finish_sidebar_animation();
         for right in [false, true] { rt.redraw(app, ui::sidebar_transition_rect(app, right)); }
+        redraw_moved_timer_panel(rt, app, old_panel);
         if !ui::sidebar_animating(app) { apply_input_shape(rt, app); }
     }
 

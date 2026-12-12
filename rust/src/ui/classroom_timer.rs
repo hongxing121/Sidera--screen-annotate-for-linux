@@ -5,34 +5,44 @@ use crate::classroom_timer::{Action, Status, PRESETS};
 const EDGE_GAP: i32 = 12;
 const PANEL_GAP: i32 = 6;
 const PANEL_HEIGHT: i32 = 158;
-const ENTRY_HEIGHT: i32 = 62;
+const DISPLAY_HEIGHT: i32 = 62;
+fn visible(app: &App) -> bool {
+    !app.avoid_active && !app.launch.active() && !app.settings_open
+        && !app.process_block_open && !app.confirm_quit && !app.show_diag
+        && !app.settings_ui.modal() && !app.show_input_group_prompt
+        && app.settings_ui.window_size().is_none()
+}
 
-pub(crate) fn regions(app: &App) -> [Option<R>; 2] {
-    let edge = (app.sb_width() + 4).max(app.collapsed_w()) + EDGE_GAP;
-    let panel_top = app.screen_h - EDGE_GAP - ENTRY_HEIGHT - PANEL_GAP - PANEL_HEIGHT;
-    if app.screen_w < 2 * edge + 180 || panel_top < (app.screen_h + 1) / 2
-        || app.avoid_active || app.launch.active() || app.settings_open
-        || app.process_block_open || app.confirm_quit || app.show_diag
-        || app.settings_ui.modal() || app.show_input_group_prompt
-        || app.settings_ui.window_size().is_some()
-    {
-        return [None, None];
+pub(crate) fn panel_region(app: &App) -> Option<R> {
+    if !app.classroom_timer.open || app.collapsed || !visible(app) || app.screen_h < PANEL_HEIGHT {
+        return None;
     }
-
-    let right = app.screen_w - edge;
-    let width = (right - edge).min(264);
-    [
-        Some(R { x: right - 168, y: app.screen_h - EDGE_GAP - ENTRY_HEIGHT, w: 168, h: ENTRY_HEIGHT }),
-        app.classroom_timer.open.then_some(R { x: right - width, y: panel_top, w: width, h: PANEL_HEIGHT }),
-    ]
+    let sidebar = sidebar_rect(app, true);
+    let (_, button) = expanded_sidebar_buttons(app, true).into_iter().last()?;
+    if button.y >= app.screen_h || button.y + button.h <= 0 {
+        return None;
+    }
+    let right = sidebar.x - PANEL_GAP;
+    let width = (right - (app.sb_x_left() + app.sb_width()) - PANEL_GAP).min(264);
+    if width < 180 { return None; }
+    let bottom_limit = app.screen_h - PANEL_HEIGHT;
+    let top_limit = (EDGE_GAP + DISPLAY_HEIGHT + PANEL_GAP).min(bottom_limit);
+    Some(R {
+        x: right - width,
+        y: (button.y + button.h - PANEL_HEIGHT).clamp(top_limit, bottom_limit),
+        w: width,
+        h: PANEL_HEIGHT,
+    })
 }
 
 pub(crate) fn display_region(app: &App) -> Option<R> {
-    if app.classroom_timer.status == Status::Ready {
+    if app.classroom_timer.status == Status::Ready || !visible(app) {
         return None;
     }
-    let entry = regions(app)[0]?;
-    Some(R { y: EDGE_GAP, ..entry })
+    let edge = (app.sb_width() + 4).max(app.collapsed_w()) + EDGE_GAP;
+    let (w, h) = (168, DISPLAY_HEIGHT);
+    (app.screen_w >= 2 * edge + w && app.screen_h >= EDGE_GAP + h)
+        .then_some(R { x: app.screen_w - edge - w, y: EDGE_GAP, w, h })
 }
 
 fn adjustment_cell(panel: R, index: i32) -> R {
@@ -41,8 +51,7 @@ fn adjustment_cell(panel: R, index: i32) -> R {
 }
 
 fn buttons(app: &App) -> impl Iterator<Item = (Action, R)> {
-    let [entry, panel] = regions(app);
-    entry.map(|rect| (Action::TogglePanel, rect)).into_iter().chain(panel.into_iter().flat_map(|p| {
+    panel_region(app).into_iter().flat_map(|p| {
         let column = (p.w - 24) / 3;
         let presets = PRESETS.into_iter().enumerate().map(move |(i, minutes)| {
             (Action::Preset(minutes), R { x: p.x + 6 + i as i32 * (column + 6),
@@ -55,7 +64,7 @@ fn buttons(app: &App) -> impl Iterator<Item = (Action, R)> {
             (Action::ToggleRun, R { x: p.x + 6, y: p.y + 106, w: half, h: 46 }),
             (Action::Reset, R { x: p.x + 12 + half, y: p.y + 106, w: half, h: 46 }),
         ])
-    }))
+    })
 }
 
 pub(super) fn hit(app: &App, x: i32, y: i32) -> Option<Action> {
@@ -83,14 +92,14 @@ pub(super) fn draw(app: &App, fonts: &Fonts, ctx: &mut Ctx) {
         surface(ctx, rect, 10.0, c(fill), c(border));
         ctx.text_center(fonts, rect, &label, size, c(ink));
     }
-    if let Some(panel_rect) = regions(app)[1] {
+    if let Some(panel_rect) = panel_region(app) {
         panel(ctx, panel_rect, 12.0, 1.0);
         ctx.text_center(fonts, adjustment_cell(panel_rect, 2), &format!("{} 分", timer.minutes),
             13.0, c(palette.text));
     }
     for (action, rect) in buttons(app) {
         let (label, size) = match action {
-            Action::TogglePanel => ("计时器".into(), 23.0),
+            Action::TogglePanel => continue,
             Action::Preset(minutes) => (format!("{minutes} 分钟"), 15.0),
             Action::AdjustMinutes(delta) => (if delta < 0 {
                 format!("−{}", delta.unsigned_abs())
@@ -106,8 +115,7 @@ pub(super) fn draw(app: &App, fonts: &Fonts, ctx: &mut Ctx) {
         };
         let control = Control::Timer(action);
         let highlighted = matches!(action, Action::ToggleRun)
-            || action == Action::Preset(timer.minutes)
-            || (action == Action::TogglePanel && timer.open);
+            || action == Action::Preset(timer.minutes);
         let (fill, border, ink) = match action {
             _ if !control_enabled(app, control) => (palette.paper, palette.border, palette.muted),
             _ if highlighted => (palette.accent_light, palette.accent_line, palette.text),

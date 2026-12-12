@@ -10,7 +10,7 @@ use tiny_skia::{
 use crate::app::App;
 #[path = "ui/classroom_timer.rs"]
 mod classroom_timer;
-pub(crate) use classroom_timer::{display_region as timer_display_region, regions as timer_regions};
+pub(crate) use classroom_timer::{display_region as timer_display_region, panel_region as timer_panel_region};
 use crate::text::Fonts;
 use crate::ui_icons::{self as icons, Glyph};
 use crate::ui_theme::{self as theme, alpha, c};
@@ -49,6 +49,7 @@ pub enum Btn {
     Exit,
     Whiteboard,
     Screenshot,
+    ClassroomTimer,
 }
 
 impl Btn {
@@ -259,7 +260,7 @@ pub fn control_at(app: &App, x: i32, y: i32) -> Option<Control> {
     if app.eraser_popup_visible && eraser_popup_rect(app).contains(x, y) {
         return eraser_popup_hit(app, x, y).map(Control::Popup);
     }
-    if timer_regions(app).into_iter().flatten().any(|r| r.contains(x, y)) {
+    if timer_panel_region(app).is_some_and(|r| r.contains(x, y)) {
         return classroom_timer::hit(app, x, y).map(Control::Timer);
     }
     sidebar_control_at(app, x, y).or_else(|| whiteboard_hit(app, x, y).map(Control::Whiteboard))
@@ -619,9 +620,16 @@ pub fn launch_rect(app: &App) -> R {
 }
 
 pub fn sidebar_launch_rect(app: &App, right: bool) -> R {
-    let target = sidebar_rect(app, right);
-    let p = app.launch.reveal();
-    let h = if p <= 0.0 { 0 } else { (16.0 + (target.h - 16) as f32 * p).round() as i32 };
+    sidebar_launch_rect_at(app, right, app.launch.reveal())
+}
+
+fn sidebar_launch_rect_at(app: &App, right: bool, p: f32) -> R {
+    let mut target = sidebar_rect(app, right);
+    let bottom = (target.y + target.h).min(app.screen_h);
+    target.y = target.y.max(0);
+    target.h = bottom - target.y;
+    let start = target.h.min(16);
+    let h = if p <= 0.0 { 0 } else { (start as f32 + (target.h - start) as f32 * p).round() as i32 };
     R { y: target.y + (target.h - h) / 2, h, ..target }
 }
 
@@ -647,16 +655,16 @@ fn expanded_sidebar_rect(app: &App, right: bool) -> R {
     let x = if right { app.sb_x_right() } else { app.sb_x_left() };
     R {
         x,
-        y: app.sidebar_y(app.sb_height()),
+        y: app.sidebar_y(app.sb_height_for(right)),
         w: app.sb_width(),
-        h: app.sb_height(),
+        h: app.sb_height_for(right),
     }
 }
 
 // Cover only the edge strip while moving, then release the hidden toolbar area.
 pub fn sidebar_transition_rect(app: &App, right: bool) -> R {
     let w = app.sb_width() + 4;
-    let full = crate::app::sb_height_of(app.sb_scale);
+    let full = crate::app::sb_height_of(app.sb_scale) + if right { app.sb_btn() + 6 } else { 0 };
     // Include every position between the full toolbar and its tucked tab.
     // Near the bottom, expanding tools rise into view instead of being clipped.
     let y = app.sidebar_y(full).max(0);
@@ -766,7 +774,7 @@ pub(crate) fn tool_track_hit(app: &App, right: bool, x: i32, y: i32) -> Option<(
 fn expanded_sidebar_buttons(app: &App, right: bool) -> Vec<(Btn, R)> {
     let pen = sidebar_pen_rect(app, right);
     let step = pen.h + 6;
-    let mut v = Vec::with_capacity(11);
+    let mut v = Vec::with_capacity(if right { 12 } else { 11 });
     if !app.whiteboard { v.push((Btn::Collapse, R { y: pen.y - 2 * step, ..pen })); }
     let [cursor, pen_button, eraser] = tool_segments(app, right);
     v.extend([cursor, pen_button]);
@@ -782,6 +790,7 @@ fn expanded_sidebar_buttons(app: &App, right: bool) -> Vec<(Btn, R)> {
         y += step;
         if k == Btn::Prev { y += app.sidebar_page_space() - group_gap; }
     }
+    if right { v.push((Btn::ClassroomTimer, R { y, ..pen })); }
     v
 }
 
@@ -1714,8 +1723,8 @@ fn draw_launch_sidebar(app: &App, fonts: &Fonts, ctx: &mut Ctx, right: bool) {
     let p = app.launch.reveal();
     if p <= 0.0 { return; }
     if p >= 1.0 { draw_sidebar(app, fonts, ctx, right, app.sidebar_retract()); return; }
-    let target = sidebar_rect(app, right);
     let visible = sidebar_launch_rect(app, right);
+    let target = sidebar_launch_rect_at(app, right, 1.0);
     if app.collapsed {
         let face = sidebar_tab_face(app, right);
         draw_sidebar_tab(app, ctx, right, face, false, 1.0, launch_piece_opacity(target, visible, face));
@@ -1942,6 +1951,10 @@ fn draw_btn(app: &App, fonts: &Fonts, ctx: &mut Ctx, k: Btn, right: bool, r: R) 
             button_surface(app, ctx, control, r, radius, c(palette.danger_light), c(palette.danger));
             c(palette.danger)
         }
+        Btn::ClassroomTimer if app.classroom_timer.open => {
+            button_surface(app, ctx, control, r, radius, c(palette.accent_light), c(palette.accent_line));
+            c(palette.text)
+        }
         Btn::Cursor | Btn::Pen | Btn::Eraser => c(palette.text),
         _ => {
             button_surface(app, ctx, control, r, radius, c(palette.paper), c(palette.control_border()));
@@ -1956,6 +1969,7 @@ fn draw_btn(app: &App, fonts: &Fonts, ctx: &mut Ctx, k: Btn, right: bool, r: R) 
         Btn::Prev => (Glyph::Up, None), Btn::Next => (Glyph::Down, None),
         Btn::Screenshot if saved => (Glyph::Check, Some("已保存")),
         Btn::Screenshot => (Glyph::Screenshot, Some("截图")),
+        Btn::ClassroomTimer => (Glyph::Clock, Some("计时器")),
         Btn::Clear => (Glyph::Trash, Some("清空")), Btn::Restore => (Glyph::Restore, Some("恢复")),
         Btn::Undo => (Glyph::Undo, Some("撤销")),
         Btn::Whiteboard if app.whiteboard => (Glyph::CloseBoard, Some("退出")),
