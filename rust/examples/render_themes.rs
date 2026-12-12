@@ -18,6 +18,7 @@ mod instance {}
 #[path = "../src/paint.rs"] mod paint;
 #[path = "../src/text.rs"] mod text;
 #[path = "../src/toolbar.rs"] mod toolbar;
+#[path = "../src/classroom_timer.rs"] mod classroom_timer;
 #[path = "../src/document_scroll.rs"] mod document_scroll;
 #[cfg(unix)]
 #[path = "../src/linux_scroll.rs"] mod linux_scroll;

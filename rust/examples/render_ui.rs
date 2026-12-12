@@ -18,6 +18,7 @@ mod instance {}
 #[path = "../src/paint.rs"] mod paint;
 #[path = "../src/text.rs"] mod text;
 #[path = "../src/toolbar.rs"] mod toolbar;
+#[path = "../src/classroom_timer.rs"] mod classroom_timer;
 #[path = "../src/document_scroll.rs"] mod document_scroll;
 #[cfg(unix)]
 #[path = "../src/linux_scroll.rs"] mod linux_scroll;
@@ -381,6 +382,25 @@ fn main() {
         pm.save_png(out.join(if dark { "classroom-dark-background.png" } else { "classroom-light-background.png" })).unwrap();
     }
     let mut a = fresh(); a.show_diag = true;
+    for (name, running, finished) in [
+        ("setup", false, false), ("running", true, false), ("finished", true, true),
+    ] {
+        use classroom_timer::Action;
+        let now = std::time::Instant::now();
+        let mut timer_scene = fresh();
+        timer_scene.classroom_timer.apply(Action::TogglePanel, now);
+        if running {
+            timer_scene.classroom_timer.apply(Action::ToggleRun, now);
+            let elapsed = if finished { 180 } else { 18 };
+            timer_scene.classroom_timer.advance(now + std::time::Duration::from_secs(elapsed));
+        } else {
+            timer_scene.classroom_timer.apply(Action::AdjustMinutes(5), now);
+        }
+        let mut pm = scene(&fonts, false);
+        let overlay = crop(&timer_scene, &fonts, None, R { x: 0, y: 0, w: 1280, h: 900 });
+        paste(&mut pm, &overlay, 0.0, 0.0, 1.0);
+        pm.save_png(out.join(format!("classroom-timer-{name}.png"))).unwrap();
+    }
     let mut tucked = fresh(); tucked.mode = 0; tucked.set_sidebar_collapsed(true); tucked.sidebar_anim_start = None;
     let mut collapsed_scene = scene(&fonts, false);
     paste(&mut collapsed_scene, &ui::render_region(&tucked, &fonts, None, 0, 0, 1280, 900).unwrap(), 0.0, 0.0, 1.0);

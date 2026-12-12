@@ -2114,7 +2114,8 @@ fn both_grips_keep_dragging_outside_the_toolbar_and_stop_at_screen_edges() {
                 assert!(app.sidebar_drag.is_none());
                 let backend = rt.backend.as_any().downcast_ref::<TestBackend>().unwrap();
                 let input = backend.input.borrow();
-                assert_eq!(input.len(), 2);
+                let timer_regions = ui::timer_regions(&app).into_iter().flatten().count();
+                assert_eq!(input.len(), 2 + timer_regions);
                 assert!(input.iter().all(|r| r.x >= 0 && r.y >= 0
                     && r.x + r.w <= app.screen_w && r.y + r.h <= app.screen_h));
                 assert!(input.iter().all(|r| outside_x < r.x || outside_x >= r.x + r.w),
@@ -2248,6 +2249,7 @@ fn startup_intercepts_only_its_ui_and_waits_until_reveal_before_activating_tools
     apply_input_shape(&rt, &app);
     let backend = rt.backend.as_any().downcast_ref::<TestBackend>().unwrap();
     assert_eq!(backend.input.borrow().len(), 1, "only the card is visible initially");
+    assert!(ui::timer_regions(&app).into_iter().all(|region| region.is_none()));
     app.launch.report_link(launch::LinkState::Disabled, start);
     app.launch.advance_at(start + Duration::from_millis(1400));
     let (x, y) = button_center(&app, Btn::Pen);
@@ -2258,7 +2260,8 @@ fn startup_intercepts_only_its_ui_and_waits_until_reveal_before_activating_tools
     assert!(!ip.dragging && ip.pending_ui.is_none());
     app.launch.advance_at(start + Duration::from_secs(2));
     apply_input_shape(&rt, &app);
-    assert_eq!(backend.input.borrow().len(), 2, "the card input region is removed");
+    assert!(ui::timer_regions(&app)[0].is_some());
+    assert_eq!(backend.input.borrow().len(), 3, "only the sidebars and timer entry receive input");
     assert_eq!(ui::control_at(&app, x, y), Some(ui::Control::Sidebar(Btn::Pen, false)));
 }
 
@@ -2482,4 +2485,110 @@ fn page_flip_cost_1080p() {
         app.switch_page(1);
         println!("round {round} switch back: {:?}", t.elapsed());
     }
+}
+
+#[test]
+fn classroom_timer_stays_left_of_the_expanded_sidebar_and_collapsed_tab() {
+    use classroom_timer::Action;
+    let (_, mut app, _) = ui_fixture();
+    let now = Instant::now();
+    app.classroom_timer.apply(Action::ToggleRun, now);
+    app.classroom_timer.apply(Action::TogglePanel, now);
+
+    for toolbar_scale in [0.5, 1.0, 1.4] {
+        app.sb_scale = toolbar_scale;
+        for collapsed in [false, true] {
+            app.collapsed = collapsed;
+            let sidebar = ui::sidebar_input_rect(&app, true);
+            let [entry, panel] = ui::timer_regions(&app).map(Option::unwrap);
+            let display = ui::timer_display_region(&app).unwrap();
+            for rect in [entry, panel, display] {
+                let right = rect.x + rect.w;
+                assert!(right < sidebar.x);
+                assert!(right < app.screen_w - (app.sb_width() + 4));
+                assert!(right < app.screen_w - app.collapsed_w());
+            }
+            assert!(panel.y >= app.screen_h / 2);
+            assert!(panel.y + panel.h < entry.y);
+            assert!(entry.y + entry.h < app.screen_h);
+            assert!(display.y >= 0 && display.y + display.h <= app.screen_h / 2);
+        }
+    }
+}
+
+#[test]
+fn classroom_timer_touch_uses_only_its_regions_and_preserves_ink_and_navigation() {
+    use classroom_timer::{Action, Status};
+    let (rt, mut app, keys) = fixture(true);
+    app.configure_geometry(1280, 720, 1.25);
+    app.mode = 0;
+    let mut ip = Ip::default();
+    let tap = |app: &mut App, ip: &mut Ip, action| {
+        let r = ui::control_rect(app, ui::Control::Timer(action)).unwrap();
+        let (x, y) = (r.x + r.w / 2, r.y + r.h / 2);
+        handle_touch(&rt, app, ip, None, 7, x, y, TouchKind::Begin, 0.0);
+        handle_touch(&rt, app, ip, None, 7, x, y, TouchKind::End, 0.0);
+    };
+    let backend = rt.backend.as_any().downcast_ref::<TestBackend>().unwrap();
+    let contains = |x, y| backend.input.borrow().iter().any(|r| {
+        x >= r.x && y >= r.y && x < r.x + r.w && y < r.y + r.h
+    });
+
+    apply_input_shape(&rt, &app);
+    let baseline = backend.input.borrow().len();
+    let entry = ui::timer_regions(&app)[0].unwrap();
+    assert!(contains(entry.x + entry.w / 2, entry.y + entry.h / 2));
+    assert!(ui::timer_display_region(&app).is_none());
+    let page = app.current_slide;
+    let mode = app.mode;
+    tap(&mut app, &mut ip, Action::TogglePanel);
+    let panel = ui::timer_regions(&app)[1].unwrap();
+    assert!(contains(panel.x + 8, panel.y + 8));
+    assert!(!point_input_ok(&app, 640, 360));
+    tap(&mut app, &mut ip, Action::Preset(1));
+    tap(&mut app, &mut ip, Action::AdjustMinutes(5));
+    tap(&mut app, &mut ip, Action::ToggleRun);
+    assert_eq!((app.classroom_timer.status, app.classroom_timer.minutes), (Status::Running, 6));
+    assert_eq!(backend.input.borrow().len(), baseline);
+    assert!(!contains(panel.x + 8, panel.y + 8));
+    let display = ui::timer_display_region(&app).unwrap();
+    let display_input = rect_of(&app, display, 0).unwrap();
+    assert!(backend.input.borrow().iter().all(|r| {
+        display_input.x + display_input.w <= r.x || r.x + r.w <= display_input.x
+            || display_input.y + display_input.h <= r.y || r.y + r.h <= display_input.y
+    }));
+    let (x, y) = (display.x + display.w / 2, display.y + display.h / 2);
+    assert!(!point_input_ok(&app, x, y));
+    assert!(!over_ui(&app, x, y));
+    assert!(ui::control_at(&app, x, y).is_none());
+    assert_eq!((app.mode, app.current_slide, keys.get()), (mode, page, 0));
+
+    app.toggle_whiteboard();
+    let first_board_page = app.current_slide;
+    go_next(&rt, &mut app, None);
+    assert_eq!(app.current_slide, first_board_page + 1);
+    assert_eq!(app.classroom_timer.status, Status::Running);
+    app.select_mode = true;
+    paint::stroke_tapered(&mut app, (300, 300), (360, 320), 5, 5);
+    let ink = app.canvas.data().to_vec();
+    let page = app.current_slide;
+    tap(&mut app, &mut ip, Action::TogglePanel);
+    let adjust = ui::control_rect(&app, ui::Control::Timer(Action::AdjustMinutes(-1))).unwrap();
+    let panel = ui::timer_regions(&app)[1].unwrap();
+    let (x, y) = (panel.x + panel.w / 2, adjust.y + adjust.h / 2);
+    assert!(point_input_ok(&app, x, y) && ui::control_at(&app, x, y).is_none());
+    handle_touch(&rt, &mut app, &mut ip, None, 7, x, y, TouchKind::Begin, 0.0);
+    handle_touch(&rt, &mut app, &mut ip, None, 7, x, y, TouchKind::End, 0.0);
+    tap(&mut app, &mut ip, Action::AdjustMinutes(-1));
+    assert_eq!(app.classroom_timer.minutes, 6);
+    tap(&mut app, &mut ip, Action::ToggleRun);
+    assert_eq!(app.classroom_timer.status, Status::Paused);
+    assert_eq!(ui::timer_display_region(&app), Some(display));
+    assert!(app.select_mode && app.lasso.is_empty());
+    tap(&mut app, &mut ip, Action::AdjustMinutes(-5));
+    tap(&mut app, &mut ip, Action::Reset);
+    assert_eq!((app.classroom_timer.status, app.classroom_timer.seconds), (Status::Ready, 60));
+    assert!(ui::timer_display_region(&app).is_none());
+    assert_eq!(app.canvas.data(), ink);
+    assert_eq!((app.current_slide, keys.get()), (page, 0));
 }

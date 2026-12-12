@@ -28,6 +28,7 @@ pub mod selection;
 pub mod splash_paint;
 pub mod text;
 pub mod toolbar;
+pub mod classroom_timer;
 pub mod ui;
 pub mod ui_icons;
 pub mod ui_theme;
@@ -348,7 +349,8 @@ impl Rt {
     fn redraw_control(&self, app: &App, control: ui::Control) {
         if let Some(r) = ui::control_rect(app, control) {
             let bounds = match control {
-                ui::Control::Sidebar(..) | ui::Control::Popup(_) | ui::Control::PageCount(_) | ui::Control::Whiteboard(_)
+                ui::Control::Sidebar(..) | ui::Control::Popup(_) | ui::Control::PageCount(_)
+                | ui::Control::Whiteboard(_) | ui::Control::Timer(_)
                 | ui::Control::PagePicker(ui::PagePickerHit::Cancel | ui::PagePickerHit::Jump) => r.with_paint_margin(),
                 _ => r,
             };
@@ -538,6 +540,7 @@ pub fn apply_input_shape(rt: &Rt, app: &App) {
         for right in [false, true] {
             rects.extend(rect_of(app, ui::sidebar_input_rect(app, right), 4));
         }
+        rects.extend(ui::timer_regions(app).into_iter().flatten().filter_map(|r| rect_of(app, r, 0)));
         if app.pen_popup_visible {
             rects.extend(rect_of(app, ui::pen_popup_rect(app), 4));
         }
@@ -575,12 +578,17 @@ pub fn close_all_popups(rt: &Rt, app: &mut App) {
     }
 }
 
+fn over_timer(app: &App, x: i32, y: i32) -> bool {
+    ui::timer_regions(app).into_iter().flatten().any(|r| r.contains(x, y))
+}
+
 /// 当前点是否落在任何 UI 元素上（侧栏/弹窗/更多菜单/设置面板）。
 /// 画笔/橡皮进入这些区域应中断，避免把墨迹画到侧栏底下（半透明侧栏会透出来）。
 pub fn over_ui(app: &App, x: i32, y: i32) -> bool {
     if app.show_input_group_prompt { return true; }
     if app.settings_ui.modal() || app.process_block_open { return true; }
     if app.confirm_quit || app.show_diag { return true; }
+    if over_timer(app, x, y) { return true; }
     if app.page_picker.is_some() && ui::page_picker_rect(app).contains(x, y) { return true; }
     for right in [false, true] {
         if ui::sidebar_input_rect(app, right).contains(x, y) {
@@ -1713,7 +1721,8 @@ fn handle_whiteboard_press(rt: &Rt, app: &mut App, ip: &mut Ip, x: i32, y: i32, 
         return false;
     }
     if ip.wb_before.is_some() || ip.wb_lasso || ip.wb_sel_drag.is_some() { return true; }
-    if (app.pen_popup_visible && ui::pen_popup_rect(app).contains(x,y))
+    if over_timer(app, x, y)
+        || (app.pen_popup_visible && ui::pen_popup_rect(app).contains(x,y))
         || (app.eraser_popup_visible && ui::eraser_popup_rect(app).contains(x,y))
         || [false,true].into_iter().any(|side| ui::sidebar_input_rect(app,side).contains(x,y)) {
         return false;
@@ -1821,6 +1830,7 @@ pub fn on_press(
         }
     }
     let hit = ui::control_at(app, x, y);
+    if hit.is_none() && over_timer(app, x, y) { return; }
     app.tool_selector.forget_opening_tap();
     if hit.and_then(ui::Control::tool_segment).is_none() && !app.settings_open && !app.confirm_quit && !app.show_diag
         && ui::sidebar_animating(app) && [false, true].into_iter()
@@ -1957,6 +1967,20 @@ fn activate_press(
         }
         if let Some(hit) = ui::settings_hit(app, x, y) {
             handle_settings_hit(rt, app, hit);
+        }
+        return;
+    }
+    if let Some(ui::Control::Timer(action)) = ui::control_at(app, x, y) {
+        if button == 1 && ui::control_enabled(app, ui::Control::Timer(action)) {
+            let [entry, old_panel] = ui::timer_regions(app);
+            let old_display = ui::timer_display_region(app);
+            classroom_timer::play_sound(app.classroom_timer.apply(action, Instant::now()));
+            let new_panel = ui::timer_regions(app)[1];
+            if old_panel != new_panel { apply_input_shape(rt, app); }
+            let display = old_display.or_else(|| ui::timer_display_region(app));
+            for r in [entry, old_panel.or(new_panel), display].into_iter().flatten() {
+                rt.redraw(app, r.with_paint_margin());
+            }
         }
         return;
     }
@@ -2933,6 +2957,7 @@ fn tick_launch(rt: &Rt, app: &mut App, bridge: Option<&WpsBridge>, connected: bo
     let now = Instant::now();
     let old_alpha = app.launch.panel_alpha();
     let old_reveal = app.launch.reveal();
+    let old_launch_active = app.launch.active();
     let link = if !app.wps_debug { launch::LinkState::Disabled }
         else if connected { launch::LinkState::Connected }
         else if bridge.is_some() { launch::LinkState::Waiting }
@@ -2947,6 +2972,12 @@ fn tick_launch(rt: &Rt, app: &mut App, bridge: Option<&WpsBridge>, connected: bo
     }
     if old_reveal != app.launch.reveal() {
         for right in [false, true] { rt.redraw(app, ui::sidebar_transition_rect(app, right)); }
+    }
+    // The timer entry is hidden during the launch card; paint it once the launch ends.
+    if old_launch_active && !app.launch.active() {
+        for r in ui::timer_regions(app).into_iter().flatten().chain(ui::timer_display_region(app)) {
+            rt.redraw(app, r.with_paint_margin());
+        }
     }
     if (old_alpha > 0.0) != (app.launch.panel_alpha() > 0.0)
         || (old_reveal > 0.0) != (app.launch.reveal() > 0.0) || !app.launch.active() {
@@ -3392,6 +3423,14 @@ pub fn tick_shared(rt: &Rt, app: &mut App, ip: &mut Ip,
     tick_thumbnails(rt, app, wps_bridge);
     let presentation_frame = Instant::now();
     tick_document_scroll(rt, app, ip, presentation_frame);
+    let (timer_changed, cue) = app.classroom_timer.advance(presentation_frame);
+    classroom_timer::play_sound(cue);
+    if timer_changed {
+        if let Some(r) = ui::timer_display_region(app) { rt.redraw(app, r.with_paint_margin()); }
+        if app.classroom_timer.status == classroom_timer::Status::Finished {
+            if let Some(r) = ui::timer_regions(app)[1] { rt.redraw(app, r.with_paint_margin()); }
+        }
+    }
     if app.screenshot_feedback.advance_at(presentation_frame) && !app.collapsed {
         for right in [false, true] { rt.redraw_control(app, ui::Control::Sidebar(Btn::Screenshot, right)); }
     }

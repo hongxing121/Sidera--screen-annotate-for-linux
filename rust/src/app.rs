@@ -195,6 +195,7 @@ pub struct App {
     pub collapsed: bool,
     /// Seewo Whiteboard 5 is visible: collapse the toolbar and refuse to open it.
     pub avoid_active: bool,
+    pub(crate) classroom_timer: crate::classroom_timer::Timer,
     pub drawing_tools: crate::toolbar::DrawingTools,
     pub tool_selector: crate::toolbar::ToolSelector,
     pub sidebar_drag: Option<crate::ui::SidebarDragFeedback>,
@@ -368,6 +369,7 @@ impl App {
             launch: crate::launch::Launch::default(),
             collapsed: false,
             avoid_active: false,
+            classroom_timer: Default::default(),
             drawing_tools: crate::toolbar::DrawingTools::default(),
             tool_selector: crate::toolbar::ToolSelector::default(),
             sidebar_drag: None,

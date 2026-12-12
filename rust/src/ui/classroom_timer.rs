@@ -1,0 +1,119 @@
+//! The timer uses the same themed surfaces and touch feedback as the sidebars.
+use super::*;
+use crate::classroom_timer::{Action, Status, PRESETS};
+
+const EDGE_GAP: i32 = 12;
+const PANEL_GAP: i32 = 6;
+const PANEL_HEIGHT: i32 = 158;
+const ENTRY_HEIGHT: i32 = 62;
+
+pub(crate) fn regions(app: &App) -> [Option<R>; 2] {
+    let edge = (app.sb_width() + 4).max(app.collapsed_w()) + EDGE_GAP;
+    let panel_top = app.screen_h - EDGE_GAP - ENTRY_HEIGHT - PANEL_GAP - PANEL_HEIGHT;
+    if app.screen_w < 2 * edge + 180 || panel_top < (app.screen_h + 1) / 2
+        || app.avoid_active || app.launch.active() || app.settings_open
+        || app.process_block_open || app.confirm_quit || app.show_diag
+        || app.settings_ui.modal() || app.show_input_group_prompt
+        || app.settings_ui.window_size().is_some()
+    {
+        return [None, None];
+    }
+
+    let right = app.screen_w - edge;
+    let width = (right - edge).min(264);
+    [
+        Some(R { x: right - 168, y: app.screen_h - EDGE_GAP - ENTRY_HEIGHT, w: 168, h: ENTRY_HEIGHT }),
+        app.classroom_timer.open.then_some(R { x: right - width, y: panel_top, w: width, h: PANEL_HEIGHT }),
+    ]
+}
+
+pub(crate) fn display_region(app: &App) -> Option<R> {
+    if app.classroom_timer.status == Status::Ready {
+        return None;
+    }
+    let entry = regions(app)[0]?;
+    Some(R { y: EDGE_GAP, ..entry })
+}
+
+fn adjustment_cell(panel: R, index: i32) -> R {
+    let column = (panel.w - 28) / 5;
+    R { x: panel.x + 6 + index * (column + 4), y: panel.y + 56, w: column, h: 44 }
+}
+
+fn buttons(app: &App) -> impl Iterator<Item = (Action, R)> {
+    let [entry, panel] = regions(app);
+    entry.map(|rect| (Action::TogglePanel, rect)).into_iter().chain(panel.into_iter().flat_map(|p| {
+        let column = (p.w - 24) / 3;
+        let presets = PRESETS.into_iter().enumerate().map(move |(i, minutes)| {
+            (Action::Preset(minutes), R { x: p.x + 6 + i as i32 * (column + 6),
+                y: p.y + 6, w: column, h: 44 })
+        });
+        let adjustments = [(0, -5), (1, -1), (3, 1), (4, 5)]
+            .into_iter().map(move |(i, delta)| (Action::AdjustMinutes(delta), adjustment_cell(p, i)));
+        let half = (p.w - 18) / 2;
+        presets.chain(adjustments).chain([
+            (Action::ToggleRun, R { x: p.x + 6, y: p.y + 106, w: half, h: 46 }),
+            (Action::Reset, R { x: p.x + 12 + half, y: p.y + 106, w: half, h: 46 }),
+        ])
+    }))
+}
+
+pub(super) fn hit(app: &App, x: i32, y: i32) -> Option<Action> {
+    buttons(app).find_map(|(action, r)| r.contains(x, y).then_some(action))
+}
+
+pub(super) fn control_bounds(app: &App, action: Action) -> Option<R> {
+    buttons(app).find_map(|(candidate, r)| (candidate == action).then_some(r))
+}
+
+pub(super) fn draw(app: &App, fonts: &Fonts, ctx: &mut Ctx) {
+    let timer = &app.classroom_timer;
+    let palette = ctx.palette;
+    if let Some(rect) = super::timer_display_region(app) {
+        let (fill, border, ink) = match timer.status {
+            Status::Finished => (palette.danger_light, palette.danger, palette.danger),
+            Status::Paused => (palette.warning_light, palette.warning, palette.text),
+            _ => (palette.paper, palette.control_border(), palette.text),
+        };
+        let (label, size) = if timer.status == Status::Finished {
+            ("时间到".into(), 32.0)
+        } else {
+            (format!("{:02}:{:02}", timer.seconds / 60, timer.seconds % 60), 46.0)
+        };
+        surface(ctx, rect, 10.0, c(fill), c(border));
+        ctx.text_center(fonts, rect, &label, size, c(ink));
+    }
+    if let Some(panel_rect) = regions(app)[1] {
+        panel(ctx, panel_rect, 12.0, 1.0);
+        ctx.text_center(fonts, adjustment_cell(panel_rect, 2), &format!("{} 分", timer.minutes),
+            13.0, c(palette.text));
+    }
+    for (action, rect) in buttons(app) {
+        let (label, size) = match action {
+            Action::TogglePanel => ("计时器".into(), 23.0),
+            Action::Preset(minutes) => (format!("{minutes} 分钟"), 15.0),
+            Action::AdjustMinutes(delta) => (if delta < 0 {
+                format!("−{}", delta.unsigned_abs())
+            } else {
+                format!("+{delta}")
+            }, 17.0),
+            Action::ToggleRun => (match timer.status {
+                Status::Running => "暂停",
+                Status::Paused => "继续",
+                Status::Ready | Status::Finished => "开始",
+            }.into(), 19.0),
+            Action::Reset => ("重置".into(), 19.0),
+        };
+        let control = Control::Timer(action);
+        let highlighted = matches!(action, Action::ToggleRun)
+            || action == Action::Preset(timer.minutes)
+            || (action == Action::TogglePanel && timer.open);
+        let (fill, border, ink) = match action {
+            _ if !control_enabled(app, control) => (palette.paper, palette.border, palette.muted),
+            _ if highlighted => (palette.accent_light, palette.accent_line, palette.text),
+            _ => (palette.paper, palette.control_border(), palette.text),
+        };
+        button_surface(app, ctx, control, rect, 10.0, c(fill), c(border));
+        ctx.text_center(fonts, rect, &label, size, c(ink));
+    }
+}

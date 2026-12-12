@@ -8,6 +8,9 @@ use tiny_skia::{
 };
 
 use crate::app::App;
+#[path = "ui/classroom_timer.rs"]
+mod classroom_timer;
+pub(crate) use classroom_timer::{display_region as timer_display_region, regions as timer_regions};
 use crate::text::Fonts;
 use crate::ui_icons::{self as icons, Glyph};
 use crate::ui_theme::{self as theme, alpha, c};
@@ -157,6 +160,7 @@ pub enum Control {
     Picker(crate::settings_state::PickerHit),
     Sidebar(Btn, bool), Popup(PopupHit), Setting(SetHit),
     Slider(SliderId), Confirm(ConfirmHit), DiagClose,
+    Timer(crate::classroom_timer::Action),
     PageCount(bool), DocumentScroll(bool), PagePicker(PagePickerHit), Whiteboard(WhiteboardControl),
 }
 
@@ -192,6 +196,11 @@ pub fn control_enabled(app: &App, control: Control) -> bool {
     }
     if matches!(control, Control::PageCount(_)) { return app.page_picker_context().is_some(); }
     if matches!(control, Control::Sidebar(Btn::Restore, _)) { return app.can_restore_cleared(); }
+    if matches!(control, Control::Timer(
+        crate::classroom_timer::Action::Preset(_) | crate::classroom_timer::Action::AdjustMinutes(_)
+    )) {
+        return app.classroom_timer.status != crate::classroom_timer::Status::Running;
+    }
     if let Control::Whiteboard(hit) = control {
         return whiteboard::control_bounds(app, hit).is_some();
     }
@@ -250,8 +259,10 @@ pub fn control_at(app: &App, x: i32, y: i32) -> Option<Control> {
     if app.eraser_popup_visible && eraser_popup_rect(app).contains(x, y) {
         return eraser_popup_hit(app, x, y).map(Control::Popup);
     }
-    sidebar_control_at(app, x, y)
-        .or_else(|| whiteboard_hit(app, x, y).map(Control::Whiteboard))
+    if timer_regions(app).into_iter().flatten().any(|r| r.contains(x, y)) {
+        return classroom_timer::hit(app, x, y).map(Control::Timer);
+    }
+    sidebar_control_at(app, x, y).or_else(|| whiteboard_hit(app, x, y).map(Control::Whiteboard))
 }
 
 pub fn control_rect(app: &App, control: Control) -> Option<R> {
@@ -284,6 +295,7 @@ pub fn control_rect(app: &App, control: Control) -> Option<R> {
     if app.confirm_quit && !matches!(control, Control::Confirm(_)) { return None; }
     if app.settings_open && !matches!(control, Control::Setting(_) | Control::Slider(_) | Control::Confirm(_) | Control::DiagClose) { return None; }
     match control {
+        Control::Timer(action) => classroom_timer::control_bounds(app, action),
         Control::Process(hit) if app.process_block_open => process_block_controls(app).into_iter().find(|(h,_)|*h==hit).map(|(_,r)|r),
         Control::PageCount(right) if app.sidebar_page_visible() && !app.collapsed => Some(sidebar_page_rect(app, right)),
         Control::DocumentScroll(right) if app.wants_scroll_rail() && !app.collapsed => Some(scroll_track_rect(app, right)),
@@ -314,7 +326,7 @@ fn draw_press_feedback(app: &App, ctx: &mut Ctx) {
     let Some(press) = app.press.filter(|p| p.active && !p.expired()) else { return };
     // Toolbar controls paint their pressed face underneath their own glyph.
     if matches!(press.control, Control::Sidebar(..) | Control::PageCount(_) | Control::Popup(_)
-        | Control::PagePicker(_) | Control::Whiteboard(_)) { return; }
+        | Control::PagePicker(_) | Control::Whiteboard(_) | Control::Timer(_)) { return; }
     if !control_enabled(app, press.control) { return; }
     let Some(r) = control_rect(app, press.control) else { return };
     if matches!(press.control, Control::Slider(_)
@@ -1595,6 +1607,7 @@ pub fn render_region(
             let notice = "当前窗口无法接收滚动";
             ctx.text_center(fonts,r,notice,13.0,c(palette.text));
         }
+        classroom_timer::draw(app, fonts, &mut ctx);
         if app.pen_popup_visible {
             draw_pen_popup(app, fonts, &mut ctx);
         }
